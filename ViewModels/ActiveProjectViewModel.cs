@@ -51,6 +51,7 @@ public partial class ActiveProjectViewModel : ObservableObject
         AtaTab = new AtaTabViewModel(project, dataService, dialogService, exportService);
         InspectionTab = new InspectionTabViewModel(project, dataService, exportService, dialogService);
         DrawingAiTab = new DrawingAiTabViewModel(dialogService, new LocalizationService());
+        DrawingAiTab.PurchaseImporter = PurchaseTab.ImportMaterialListAsync;
         AtaTab.SummaryChanged += (_, _) => LubeTab.RefreshAtaSummary();
         OverviewTab.SetOutcomeProvider(() => LubeTab.Outcome);
         OverviewTab.SetCardMetricsProvider(() => (

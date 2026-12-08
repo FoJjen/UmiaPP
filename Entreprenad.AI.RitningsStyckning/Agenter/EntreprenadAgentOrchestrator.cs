@@ -173,6 +173,26 @@ public sealed class EntreprenadAgentOrchestrator
     {
         private bool ArIfc => RitningsIfcParser.ArIfcFil(korning.Uppdrag.PdfSokvag);
 
+        /// <summary>Läser första sidans textlager i varje kontrollritning och jämför mot IFC-modellen.</summary>
+        private string KontrolleraMotRitningar(IfcAvlasning ifc)
+        {
+            var ritningar = new List<KontrollRitning>();
+            foreach (var sokvag in korning.Uppdrag.KontrollRitningar)
+            {
+                var namn = Path.GetFileNameWithoutExtension(sokvag);
+                try
+                {
+                    ritningar.Add(new KontrollRitning(namn, parser.LasVektortext(sokvag, 1)));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ifc.Resultat.OsakraAvlasningar.Add($"Ritning {namn} kunde inte läsas: {ex.Message}");
+                }
+            }
+
+            return IfcRitningsKontroll.Kontrollera(ifc, ritningar);
+        }
+
         public StyckningsRegler SattRegler(
             [Description("Avstick med större dimension än detta i mm blir sadelavstick, övriga T-rör.")] double? sadelavstickOverDimensionMm = null,
             [Description("Spillpåslag på raka kanaler i procent.")] double? spillPaslagProcent = null,
@@ -195,9 +215,12 @@ public sealed class EntreprenadAgentOrchestrator
             if (ArIfc)
             {
                 var ifc = await Task.Run(() => ifcParser.LasFil(korning.Uppdrag.PdfSokvag), cancellationToken);
+                var info = ifc.Info;
+                if (korning.Uppdrag.KontrollRitningar.Count > 0)
+                    info += ". " + await Task.Run(() => KontrolleraMotRitningar(ifc), cancellationToken);
                 korning.RaResultat = ifc.Resultat;
                 korning.Resultat = null;
-                korning.Avlasningsinfo = ifc.Info;
+                korning.Avlasningsinfo = info;
                 return new LasRitningSvar(nameof(Avlasningsmetod.Ifc), "Materialet är uppmätt ur IFC-modellen. Anropa tillampa_regler.", ifc.Resultat, null);
             }
 

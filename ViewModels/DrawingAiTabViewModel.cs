@@ -120,6 +120,15 @@ public partial class DrawingAiTabViewModel : ObservableObject
     public ObservableCollection<MaterialRad> Rows { get; } = [];
     public ObservableCollection<string> Remarks { get; } = [];
 
+    /// <summary>PDF-ritningar som en IFC-modell kontrolleras mot och delas upp på.</summary>
+    public ObservableCollection<string> ControlDrawings { get; } = [];
+
+    /// <summary>Lägger till en styckningslista under Inköp: listnamn, källfil och rader. Sätts av projektvyn.</summary>
+    public Func<string, string, IReadOnlyList<MaterialRad>, Task<bool>>? PurchaseImporter { get; set; }
+
+    private string _lastListName = string.Empty;
+    private string _lastSource = string.Empty;
+
     public DrawingAiTabViewModel(IDialogService dialogService, ILocalizationService settingsService)
     {
         _dialogService = dialogService;
@@ -146,6 +155,17 @@ public partial class DrawingAiTabViewModel : ObservableObject
         if (!string.IsNullOrEmpty(path))
             PdfPath = path;
     }
+
+    [RelayCommand]
+    private void AddControlDrawing()
+    {
+        var path = _dialogService.OpenFileDialog("PDF-ritningar (*.pdf)|*.pdf", "Lägg till ritning för kontroll");
+        if (!string.IsNullOrEmpty(path) && !ControlDrawings.Contains(path, StringComparer.OrdinalIgnoreCase))
+            ControlDrawings.Add(path);
+    }
+
+    [RelayCommand]
+    private void ClearControlDrawings() => ControlDrawings.Clear();
 
     [RelayCommand]
     private void SaveConnection()
@@ -218,7 +238,8 @@ public partial class DrawingAiTabViewModel : ObservableObject
                 PdfSokvag = PdfPath,
                 Sidnummer = PageNumber,
                 Instruktioner = Instructions,
-                AnvandBildanalys = UseImageAnalysis
+                AnvandBildanalys = UseImageAnalysis,
+                KontrollRitningar = ControlDrawings.ToList()
             };
             var svar = await Task.Run(async () =>
             {
@@ -236,6 +257,9 @@ public partial class DrawingAiTabViewModel : ObservableObject
             Rows.Clear();
             foreach (var rad in svar.Resultat.MaterialRader)
                 Rows.Add(rad);
+            _lastListName = svar.Resultat.Ritningsnummer;
+            _lastSource = Path.GetFileName(uppdrag.PdfSokvag);
+            AddToPurchaseCommand.NotifyCanExecuteChanged();
             Remarks.Clear();
             foreach (var avvikelse in svar.Regelavvikelser)
                 Remarks.Add($"Regelavvikelse: {avvikelse}");
@@ -256,6 +280,33 @@ public partial class DrawingAiTabViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    private bool CanAddToPurchase() => Rows.Count > 0;
+
+    [RelayCommand(CanExecute = nameof(CanAddToPurchase))]
+    private async Task AddToPurchaseAsync()
+    {
+        if (PurchaseImporter == null)
+        {
+            _dialogService.ShowError("Kopplingen till Inköp saknas.", "Ritningsstyckning");
+            return;
+        }
+
+        // En lista per ritning, så att materialet kan avropas ritningsvis. Rader utan ritning följer källans namn.
+        var lists = Rows.GroupBy(rad => string.IsNullOrWhiteSpace(rad.Ritning) ? _lastListName : rad.Ritning.Trim()).ToList();
+        var added = 0;
+        foreach (var list in lists)
+        {
+            if (!await PurchaseImporter(list.Key, _lastSource, list.ToList()))
+                break;
+            added++;
+        }
+
+        if (added > 0)
+            Status = added == lists.Count
+                ? $"Styckningslistan är tillagd under Inköp: {added} {(added == 1 ? "lista" : "listor")}, {Rows.Count} materialrader."
+                : $"{added} av {lists.Count} listor lades till under Inköp.";
     }
 
     private DrawingAiSettings SaveSettings()

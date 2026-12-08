@@ -18,8 +18,8 @@ public sealed class StyckningsRegler
     /// <summary>Anger om skarvdetaljer ska beräknas automatiskt för raka kanaler.</summary>
     public bool BeraknaSkarvdetaljer { get; set; } = true;
 
-    /// <summary>Benämning på den skarvdetalj som läggs till, t.ex. Muff eller Nippel.</summary>
-    public string SkarvBenamning { get; set; } = "Muff";
+    /// <summary>Benämning på den skarvdetalj som läggs till. Rör skarvas med nipplar.</summary>
+    public string SkarvBenamning { get; set; } = "Nippel";
 
     /// <summary>Benämning för avstick över gränsen.</summary>
     public string SadelavstickBenamning { get; set; } = "Sadelavstick";

@@ -38,7 +38,7 @@ public sealed class StyckningsRegelMotor
             OsakraAvlasningar = [.. raResultat.OsakraAvlasningar],
             ReglerTillampade = true
         };
-        var skarvar = new SortedDictionary<double, (int Antal, double Sakerhet)>();
+        var skarvar = new SortedDictionary<(string Ritning, double Dimension), (int Antal, double Sakerhet)>();
 
         foreach (var ra in raResultat.MaterialRader)
         {
@@ -63,7 +63,7 @@ public sealed class StyckningsRegelMotor
             resultat.MaterialRader.Add(rad);
         }
 
-        foreach (var (dimension, skarv) in skarvar)
+        foreach (var (nyckel, skarv) in skarvar)
         {
             if (skarv.Antal == 0)
                 continue;
@@ -71,7 +71,8 @@ public sealed class StyckningsRegelMotor
             {
                 Typ = MaterialTyp.Skarvdetalj,
                 Benamning = regler.SkarvBenamning,
-                Dimension1 = dimension,
+                Ritning = nyckel.Ritning,
+                Dimension1 = nyckel.Dimension,
                 Mangd = skarv.Antal,
                 Enhet = "st",
                 TillampadRegel = $"En skarv per påbörjad rörlängd {Tal(regler.StandardRorlangdMm)} mm utöver den första, per kanalsträcka",
@@ -132,7 +133,7 @@ public sealed class StyckningsRegelMotor
         MaterialRad rad,
         StyckningsRegler regler,
         StyckningsListaResultat resultat,
-        SortedDictionary<double, (int Antal, double Sakerhet)> skarvar)
+        SortedDictionary<(string Ritning, double Dimension), (int Antal, double Sakerhet)> skarvar)
     {
         double? meter = rad.Enhet.Trim().ToLowerInvariant() switch
         {
@@ -162,7 +163,8 @@ public sealed class StyckningsRegelMotor
         // Skarvar räknas på uppmätt längd; spillet är kapspill och ger inga extra skarvar.
         var antalRor = (int)Math.Ceiling(uppmatt * 1000 / regler.StandardRorlangdMm - 1e-9);
         var antalSkarvar = Math.Max(0, antalRor - 1);
-        skarvar[dimension] = skarvar.TryGetValue(dimension, out var tidigare)
+        var nyckel = (rad.Ritning ?? string.Empty, dimension);
+        skarvar[nyckel] = skarvar.TryGetValue(nyckel, out var tidigare)
             ? (tidigare.Antal + antalSkarvar, Math.Min(tidigare.Sakerhet, rad.Sakerhet))
             : (antalSkarvar, rad.Sakerhet);
     }

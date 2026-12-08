@@ -33,7 +33,7 @@ public enum MaterialTyp
     /// <summary>Komponent såsom don, spjäll eller ljuddämpare.</summary>
     Komponent,
 
-    /// <summary>Skarvdetalj såsom muff eller nippel.</summary>
+    /// <summary>Skarvdetalj, t.ex. nippel mellan två rör.</summary>
     Skarvdetalj,
 
     /// <summary>Övrigt material.</summary>
@@ -78,6 +78,10 @@ public sealed class MaterialRad
     /// <summary>Säkerhet i avläsningen, 0–1.</summary>
     [Description("Säkerhet i avläsningen mellan 0 och 1.")]
     public double Sakerhet { get; set; } = 1;
+
+    /// <summary>Ritning eller plan som raden hör till när materialet är uppdelat ritningsvis. Tom annars.</summary>
+    [Description("Lämnas tom. Sätts vid avläsning av IFC-modeller.")]
+    public string Ritning { get; set; } = string.Empty;
 
     /// <summary>Skapar en fristående kopia av raden.</summary>
     public MaterialRad Klona() => (MaterialRad)MemberwiseClone();
@@ -218,6 +222,12 @@ public sealed class StyckningsUppdrag
 
     /// <summary>Regler att utgå ifrån. Null ger modulens standardregler.</summary>
     public StyckningsRegler? Regler { get; init; }
+
+    /// <summary>
+    /// PDF-ritningar som en IFC-modell kontrolleras mot. Varje ritning kopplas till ett plan i modellen,
+    /// materialet läggs på rätt ritning och antalet littera jämförs. Används inte för PDF-uppdrag.
+    /// </summary>
+    public IReadOnlyList<string> KontrollRitningar { get; init; } = [];
 
     /// <summary>
     /// Analysera sidan som bild även när den har sökbar text. Textlagret innehåller inga kanallängder,

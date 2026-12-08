@@ -3,10 +3,24 @@ using Entreprenad.AI.RitningsStyckning.Modeller;
 
 namespace Entreprenad.AI.RitningsStyckning.Ifc;
 
+/// <summary>En komponent i IFC-modellen, används för kontroll mot ritningarnas littera.</summary>
+/// <param name="Plan">Våningsplanet komponenten ligger på, tom om det saknas.</param>
+/// <param name="Littera">Littera enligt typen, t.ex. FD1. Tom om den saknas.</param>
+/// <param name="Namn">Benämningen i styckningslistan.</param>
+public sealed record IfcKomponent(string Plan, string Littera, string Namn);
+
 /// <summary>Resultat från IFC-läsaren.</summary>
-/// <param name="Resultat">Rå styckningslista utan tillämpade regler.</param>
+/// <param name="Resultat">Rå styckningslista utan tillämpade regler. Radernas ritning är planets namn.</param>
 /// <param name="Info">Kort beskrivning av vad som lästes ur modellen.</param>
-public sealed record IfcAvlasning(StyckningsListaResultat Resultat, string Info);
+/// <param name="Komponenter">Alla komponenter, en post per förekomst.</param>
+/// <param name="Planer">Namnen på modellens våningsplan.</param>
+/// <param name="Systemkoder">Systemens kortkoder, t.ex. T och F. Kanalmärkningar på ritningar börjar med dem.</param>
+public sealed record IfcAvlasning(
+    StyckningsListaResultat Resultat,
+    string Info,
+    IReadOnlyList<IfcKomponent> Komponenter,
+    IReadOnlyList<string> Planer,
+    IReadOnlyList<string> Systemkoder);
 
 /// <summary>
 /// Läser material direkt ur en IFC-modell (.ifc). Avläsningen är deterministisk och använder ingen språkmodell.
@@ -81,19 +95,27 @@ public sealed class RitningsIfcParser
         lasning.Avsluta();
 
         resultat.MaterialRader.AddRange(lasning.Segment
-            .OrderBy(rad => rad.Benamning, StringComparer.Ordinal)
+            .OrderBy(rad => rad.Ritning, StringComparer.Ordinal)
+            .ThenBy(rad => rad.Benamning, StringComparer.Ordinal)
             .ThenBy(rad => rad.Dimension1 ?? double.MaxValue)
             .ThenBy(rad => rad.Dimension2 ?? 0)
             .ThenByDescending(rad => rad.Mangd));
         resultat.MaterialRader.AddRange(lasning.Ovriga
-            .OrderBy(rad => rad.Typ)
+            .OrderBy(rad => rad.Ritning, StringComparer.Ordinal)
+            .ThenBy(rad => rad.Typ)
             .ThenBy(rad => rad.Benamning, StringComparer.Ordinal)
             .ThenBy(rad => rad.Dimension1 ?? double.MaxValue)
             .ThenBy(rad => rad.Dimension2 ?? 0));
 
         var schema = string.IsNullOrWhiteSpace(fil.Schema) ? string.Empty : $" ({fil.Schema})";
         var info = $"IFC-modell{schema}: {lasning.AntalSegment} kanalsegment, {lasning.AntalDetaljer} detaljer, {lasning.AntalKomponenter} komponenter";
-        return new IfcAvlasning(resultat, info);
+        var planer = fil.AvTyp("IFCBUILDINGSTOREY")
+            .Select(vaning => Forsta(vaning.Text(2), vaning.Text(7)))
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var systemkoder = fil.AvTyp("IFCSYSTEM")
+            .Select(system => Forsta(system.Text(3)))
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return new IfcAvlasning(resultat, info, lasning.Komponenter, planer, systemkoder);
     }
 
     /// <summary>Antal mm per längdenhet enligt projektets enhetstilldelning.</summary>
@@ -153,6 +175,25 @@ public sealed class RitningsIfcParser
         return typer;
     }
 
+    /// <summary>Våningsplanets namn per objekt, enligt modellens rumsliga struktur.</summary>
+    private static Dictionary<int, string> PlanPerObjekt(StepFil fil)
+    {
+        var plan = new Dictionary<int, string>();
+        foreach (var relation in fil.AvTyp("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
+        {
+            if (fil.Hamta(relation.Ref(5)) is not { Typ: "IFCBUILDINGSTOREY" } vaning ||
+                Forsta(vaning.Text(2), vaning.Text(7)) is not { } namn)
+                continue;
+            foreach (var objekt in relation.Lista(4))
+            {
+                if (objekt is StepRef referens)
+                    plan[referens.Id] = namn;
+            }
+        }
+
+        return plan;
+    }
+
     private static string? Forsta(params string?[] kandidater) =>
         kandidater.FirstOrDefault(kandidat => !string.IsNullOrWhiteSpace(kandidat))?.Trim();
 
@@ -182,8 +223,9 @@ public sealed class RitningsIfcParser
     private sealed class Lasning(StepFil fil, double mm, List<string> osakra)
     {
         private readonly Dictionary<int, StepPost> _typer = TyperPerObjekt(fil);
+        private readonly Dictionary<int, string> _plan = PlanPerObjekt(fil);
         private readonly Dictionary<int, (double? Dim1, double? Dim2, double? LangdM)> _matt = [];
-        private readonly Dictionary<(MaterialTyp, string, double?, double?, string), MaterialRad> _grupper = [];
+        private readonly Dictionary<(string, MaterialTyp, string, double?, double?, string), MaterialRad> _grupper = [];
         private int _omatbaraSegment;
         private int _okandaTvarsnitt;
         private int _flexSegment;
@@ -204,6 +246,11 @@ public sealed class RitningsIfcParser
 
         public int AntalKomponenter { get; private set; }
 
+        /// <summary>Alla komponenter med plan och littera, en post per förekomst.</summary>
+        public List<IfcKomponent> Komponenter { get; } = [];
+
+        private string Plan(int objektId) => _plan.GetValueOrDefault(objektId, string.Empty);
+
         public void LasSegment(StepPost post)
         {
             var typ = _typer.GetValueOrDefault(post.Id);
@@ -211,6 +258,7 @@ public sealed class RitningsIfcParser
             {
                 Typ = MaterialTyp.RakKanal,
                 Benamning = Forsta(typ?.Text(2), post.Text(2), post.Text(3)) ?? "Kanal",
+                Ritning = Plan(post.Id),
                 Enhet = "m",
                 Kalla = KallaGeometri
             };
@@ -246,6 +294,7 @@ public sealed class RitningsIfcParser
             _matt[post.Id] = (rad.Dimension1, rad.Dimension2, rad.Mangd > 0 ? rad.Mangd : null);
             AntalSegment++;
             var befintlig = Segment.FirstOrDefault(annan =>
+                annan.Ritning == rad.Ritning &&
                 annan.Benamning == rad.Benamning && annan.Dimension1 == rad.Dimension1 && annan.Dimension2 == rad.Dimension2);
             if (befintlig is null)
             {
@@ -265,7 +314,7 @@ public sealed class RitningsIfcParser
             var slag = typ?.SistaEnum ?? post.SistaEnum;
             var serie = typ?.Text(2);
             var oppningar = IfcGeometri.HittaOppningar(fil, post, mm);
-            var rad = new MaterialRad { Mangd = 1, Enhet = "st", Kalla = KallaGeometri };
+            var rad = new MaterialRad { Mangd = 1, Enhet = "st", Kalla = KallaGeometri, Ritning = Plan(post.Id) };
 
             switch (slag)
             {
@@ -343,7 +392,8 @@ public sealed class RitningsIfcParser
             var namn = typ is not null ? Sammansatt(typ.Text(3), typ.Text(2)) : Sammansatt(post.Text(2), post.Text(3));
             if (namn.Length == 0)
                 namn = Forsta(post.Text(3), post.Text(2)) ?? post.Typ;
-            LaggTill(new MaterialRad { Typ = MaterialTyp.Komponent, Benamning = namn, Mangd = 1, Enhet = "st", Kalla = KallaTyp });
+            Komponenter.Add(new IfcKomponent(Plan(post.Id), typ?.Text(3)?.Trim() ?? string.Empty, namn));
+            LaggTill(new MaterialRad { Typ = MaterialTyp.Komponent, Benamning = namn, Mangd = 1, Enhet = "st", Kalla = KallaTyp, Ritning = Plan(post.Id) });
         }
 
         /// <summary>Isolering räknas på den kanal eller detalj som den är kopplad till i modellen.</summary>
@@ -362,6 +412,7 @@ public sealed class RitningsIfcParser
                     {
                         Typ = MaterialTyp.Ovrigt,
                         Benamning = Sammansatt("Isolering", typ?.Text(3), typ?.Text(2)),
+                        Ritning = relation.Ref(4) is StepRef buren && Plan(buren.Id).Length > 0 ? Plan(buren.Id) : Plan(isolering.Id),
                         Mangd = 1,
                         Enhet = "st",
                         Kalla = KallaTyp
@@ -490,7 +541,7 @@ public sealed class RitningsIfcParser
 
         private void LaggTill(MaterialRad rad)
         {
-            var nyckel = (rad.Typ, rad.Benamning, rad.Dimension1, rad.Dimension2, rad.Enhet);
+            var nyckel = (rad.Ritning, rad.Typ, rad.Benamning, rad.Dimension1, rad.Dimension2, rad.Enhet);
             if (_grupper.TryGetValue(nyckel, out var befintlig))
             {
                 befintlig.Mangd += rad.Mangd;

@@ -81,6 +81,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Text="Ritning (PDF/IFC)" VerticalAlignment="Center"/>
                 <TextBox Grid.Column="1" Text="{Binding PdfPath, UpdateSourceTrigger=PropertyChanged}"/>
@@ -91,12 +92,23 @@
                     <CheckBox Content="Analysera som bild (behövs för kanallängder)" IsChecked="{Binding UseImageAnalysis}" VerticalAlignment="Center" Margin="18,0,0,0"
                               ToolTip="Ritningens textlager innehåller dimensioner och märkningar men inga längder. Med bildanalys uppskattas längderna ur bilden, med texten som stöd."/>
                 </StackPanel>
-                <TextBlock Grid.Row="2" Text="Instruktioner" Margin="0,12,0,0"/>
-                <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Instructions, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="52" Margin="0,8,0,0"
+                <TextBlock Grid.Row="2" Text="Ritningar för kontroll" Margin="0,14,0,0"/>
+                <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,8,0,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Lägg till ritning…" Command="{Binding AddControlDrawingCommand}" Style="{StaticResource SecondaryButton}"/>
+                        <Button Content="Rensa" Command="{Binding ClearControlDrawingsCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"/>
+                        <TextBlock Text="Gäller IFC: materialet läggs på rätt planritning och littera kontrolleras mot ritningens text." VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding ControlDrawings}" Margin="0,4,0,0"/>
+                </StackPanel>
+                <TextBlock Grid.Row="3" Text="Instruktioner" Margin="0,12,0,0"/>
+                <TextBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Instructions, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="52" Margin="0,8,0,0"
                          ToolTip="T.ex. Alla stick över 315 ska utföras med sadelavstick och under ska det vara T-rör."/>
-                <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,10,0,0">
+                <StackPanel Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,10,0,0">
                     <Button Content="Stycka ritning" Command="{Binding RunCommand}" Style="{StaticResource AccentButton}"/>
                     <Button Content="Avbryt" Command="{Binding RunCancelCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"/>
+                    <Button Content="Lägg till i Inköp" Command="{Binding AddToPurchaseCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                            ToolTip="Lägger till styckningslistan som en lista under Inköp. Artiklar som inte kan placeras i en kategori får du välja kategori för."/>
                     <ProgressBar IsIndeterminate="True" Width="140" Height="6" Margin="14,0,0,0" VerticalAlignment="Center" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
             </Grid>
@@ -109,6 +121,7 @@
 
         <DataGrid Grid.Row="4" ItemsSource="{Binding Rows}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column">
             <DataGrid.Columns>
+                <DataGridTextColumn Header="Ritning" Binding="{Binding Ritning}" Width="150"/>
                 <DataGridTextColumn Header="Benämning" Binding="{Binding Benamning}" Width="180"/>
                 <DataGridTextColumn Header="Dim 1" Binding="{Binding Dimension1, StringFormat={}{0:0.##}}" Width="70"/>
                 <DataGridTextColumn Header="Dim 2" Binding="{Binding Dimension2, StringFormat={}{0:0.##}}" Width="70"/>
