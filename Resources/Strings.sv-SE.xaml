@@ -35,6 +35,7 @@
     <sys:String x:Key="TabPurchase">Ink&#xF6;p</sys:String>
     <sys:String x:Key="TabAta">&#xC4;TA</sys:String>
     <sys:String x:Key="TabInspection">Egenkontroll</sys:String>
+    <sys:String x:Key="TabDrawingAi">Ritningsstyckning (AI)</sys:String>
 
     <!-- Overview Tab -->
     <sys:String x:Key="SalesCalculation">F&#xF6;rs&#xE4;ljningskalkyl</sys:String>

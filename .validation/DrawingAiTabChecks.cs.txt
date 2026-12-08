@@ -1,0 +1,155 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
+using UmiaPP.Services;
+using UmiaPP.ViewModels;
+using UmiaPP.Views;
+
+internal static class DrawingAiTabChecks
+{
+	private static int _checks;
+
+	[STAThread]
+	private static void Main()
+	{
+		var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+		// Same context as a button click in the running app, so command continuations return to the UI thread.
+		SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+		app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/UmiaPP;component/Resources/Theme.xaml", UriKind.Relative) });
+		app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/UmiaPP;component/Resources/Strings.sv-SE.xaml", UriKind.Relative) });
+		Check(app.TryFindResource("TabDrawingAi") as string == "Ritningsstyckning (AI)", "Tab header is localized");
+
+		var settings = new TestSettingsService();
+		var dialog = DispatchProxy.Create<IDialogService, DialogProxy>();
+		var viewModel = new DrawingAiTabViewModel(dialog, settings);
+		Check(viewModel.UseWindowsLogin && !viewModel.UseApiKey && viewModel.RuleModel == "gpt-4o-mini" && !viewModel.HasStoredApiKey, "Defaults: Windows sign-in, no stored key");
+
+		var view = new DrawingAiTabView { DataContext = viewModel };
+		var window = new Window { Content = view, Width = 1100, Height = 800, ShowInTaskbar = false };
+		var pdf = Path.Combine(Path.GetTempPath(), $"UmiaPP-tab-{Guid.NewGuid()}.pdf");
+		try
+		{
+			window.Show();
+			var expander = Descendants<Expander>(view).Single();
+			expander.IsExpanded = true;
+			window.UpdateLayout();
+			app.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+			Check(Descendants<DataGrid>(view).Single().Columns.Count == 8, "Tab renders the material table with 8 columns");
+			var keyBox = (PasswordBox)view.FindName("ApiKeyBox");
+			var tokenBox = (PasswordBox)view.FindName("GitHubTokenBox");
+			Check(!keyBox.IsVisible, "API key field is hidden for Windows sign-in");
+
+			Check(!viewModel.RunCommand.CanExecute(null), "Run is disabled without a PDF");
+			viewModel.UseApiKey = true;
+			window.UpdateLayout();
+			Check(keyBox.IsVisible && !viewModel.UseWindowsLogin, "Choosing API key shows the key field");
+			keyBox.Password = "hemlig-nyckel";
+			viewModel.Endpoint = "https://exempel.openai.azure.com/openai/v1/";
+			viewModel.SaveConnectionCommand.Execute(null);
+			var saved = settings.LoadSettings();
+			Check(!saved.DrawingAi.UseWindowsLogin && saved.DrawingAi.Endpoint == viewModel.Endpoint && viewModel.HasStoredApiKey, "Connection settings are saved");
+			Check(saved.DrawingAi.ProtectedApiKey.Length > 0 && !settings.Json.Contains("hemlig-nyckel"), "API key is stored encrypted, never in clear text");
+			Check(saved.Language == "en-US" && saved.Theme == "Umia", "Saving the connection preserves other settings");
+			Check(new DrawingAiTabViewModel(dialog, settings).HasStoredApiKey, "A new tab instance sees the stored key");
+
+			viewModel.PdfPath = pdf + ".saknas";
+			Check(viewModel.RunCommand.CanExecute(null), "Run is enabled when a PDF path is entered");
+			Run(viewModel);
+			Check(DialogProxy.Errors.Count == 1 && DialogProxy.Errors[0].Contains("hittades inte"), "Missing PDF is reported");
+
+			var builder = new PdfDocumentBuilder();
+			var page = builder.AddPage(PageSize.A4);
+			page.AddText("Ritning V-57.1-101 skala 1:50 Spirokanal D200 L=7000 Avstick D315", 10, new PdfPoint(50, 750), builder.AddStandard14Font(Standard14Font.Helvetica));
+			File.WriteAllBytes(pdf, builder.Build());
+			viewModel.PdfPath = pdf;
+			viewModel.UseWindowsLogin = true;
+			viewModel.Endpoint = string.Empty;
+			Run(viewModel);
+			Check(DialogProxy.Errors.Count == 2 && DialogProxy.Errors[1].Contains("Endpoint saknas"), "Windows sign-in without endpoint gives a clear error");
+			Check(!viewModel.IsBusy && viewModel.Status == "Styckningen misslyckades." && viewModel.Rows.Count == 0, "Failed run resets the busy state and shows no rows");
+
+			viewModel.UseGitHubCopilot = true;
+			window.UpdateLayout();
+			Check(tokenBox.IsVisible && !keyBox.IsVisible && !viewModel.UseOpenAiCompatible && viewModel.RuleModel == string.Empty, "Choosing GitHub Copilot shows the token field and its own, empty model names");
+			Run(viewModel.CheckCopilotLoginCommand);
+			Console.WriteLine($"INFO: {viewModel.CopilotStatus}");
+			Check(viewModel.CopilotStatus.StartsWith("Inte inloggad") || viewModel.CopilotStatus.StartsWith("Inloggad som"), "Sign-in check starts the Copilot runtime from the app output and reports the status");
+			viewModel.RuleModel = "copilot-modell";
+			tokenBox.Password = "hemlig-token";
+			viewModel.SaveConnectionCommand.Execute(null);
+			saved = settings.LoadSettings();
+			Check(saved.DrawingAi.UseGitHubCopilot && !saved.DrawingAi.UseWindowsLogin && saved.DrawingAi.CopilotRuleModel == "copilot-modell" && saved.DrawingAi.RuleModel == "gpt-4o-mini", "Copilot choice and model names are saved separately from the OpenAI ones");
+			Check(viewModel.HasStoredGitHubToken && saved.DrawingAi.ProtectedGitHubToken.Length > 0 && !settings.Json.Contains("hemlig-token"), "GitHub token is stored encrypted");
+			viewModel.UseApiKey = true;
+			var openAiModel = viewModel.RuleModel;
+			viewModel.UseGitHubCopilot = true;
+			Check(openAiModel == "gpt-4o-mini" && viewModel.RuleModel == "copilot-modell", "Model fields follow the selected provider");
+			Check(new DrawingAiTabViewModel(dialog, settings) is { UseGitHubCopilot: true, RuleModel: "copilot-modell", HasStoredGitHubToken: true }, "A new tab instance restores the Copilot choice");
+		}
+		finally
+		{
+			window.Close();
+			File.Delete(pdf);
+			app.Shutdown();
+		}
+		Console.WriteLine($"PASS: {_checks} drawing AI tab regression checks.");
+	}
+
+	private static void Run(DrawingAiTabViewModel viewModel) => Run(viewModel.RunCommand);
+
+	private static void Run(CommunityToolkit.Mvvm.Input.IAsyncRelayCommand command)
+	{
+		var frame = new DispatcherFrame();
+		var task = command.ExecuteAsync(null);
+		task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+		Dispatcher.PushFrame(frame);
+		task.GetAwaiter().GetResult();
+	}
+
+	private static void Check(bool condition, string name)
+	{
+		if (!condition) throw new InvalidOperationException(name);
+		_checks++;
+		Console.WriteLine($"PASS: {name}");
+	}
+
+	private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+	{
+		for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+		{
+			var child = VisualTreeHelper.GetChild(parent, i);
+			if (child is T match) yield return match;
+			foreach (var descendant in Descendants<T>(child)) yield return descendant;
+		}
+	}
+
+	public class DialogProxy : DispatchProxy
+	{
+		public static List<string> Errors { get; } = [];
+
+		protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+		{
+			if (targetMethod?.Name == nameof(IDialogService.ShowError))
+				Errors.Add((string)args![0]!);
+			return targetMethod?.ReturnType == typeof(bool) ? false : null;
+		}
+	}
+
+	private sealed class TestSettingsService : ILocalizationService
+	{
+		public string Json { get; private set; } = JsonSerializer.Serialize(new AppSettings { Language = "en-US", Theme = "Umia" });
+		public string CurrentLanguage => LoadSettings().Language;
+		public AppSettings LoadSettings() => JsonSerializer.Deserialize<AppSettings>(Json)!;
+		public void SaveSettings(AppSettings settings) => Json = JsonSerializer.Serialize(settings);
+		public void SetLanguage(string cultureCode) { }
+		public string GetString(string key) => key;
+	}
+}

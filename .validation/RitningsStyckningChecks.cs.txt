@@ -1,0 +1,283 @@
+using System.Text.Json;
+using Entreprenad.AI.RitningsStyckning.Agenter;
+using Entreprenad.AI.RitningsStyckning.Konfiguration;
+using Entreprenad.AI.RitningsStyckning.Modeller;
+using Entreprenad.AI.RitningsStyckning.Pdf;
+using Entreprenad.AI.RitningsStyckning.Regler;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
+
+internal static class RitningsStyckningChecks
+{
+	private static int _checks;
+
+	private static async Task Main()
+	{
+		CheckRegler();
+		CheckDelbilder();
+		var mapp = Path.Combine(Path.GetTempPath(), $"UmiaPP-ritning-{Guid.NewGuid()}");
+		Directory.CreateDirectory(mapp);
+		try
+		{
+			var vektorPdf = Path.Combine(mapp, "vektor.pdf");
+			var skannadPdf = Path.Combine(mapp, "skannad.pdf");
+			File.WriteAllBytes(vektorPdf, SkapaPdf("Ritning V-57.1-101 skala 1:50", "Spirokanal D200 L=7000", "Avstick D315 fran D400", "Avstick D160 fran D400"));
+			File.WriteAllBytes(skannadPdf, SkapaPdf());
+			await CheckParser(vektorPdf, skannadPdf);
+			CheckDi();
+			await CheckAgenter(vektorPdf);
+			await CheckCopilot(vektorPdf);
+		}
+		finally
+		{
+			Directory.Delete(mapp, true);
+		}
+		Console.WriteLine($"PASS: {_checks} RitningsStyckning regression checks.");
+	}
+
+	private static void Check(bool condition, string name)
+	{
+		if (!condition) throw new InvalidOperationException(name);
+		_checks++;
+		Console.WriteLine($"PASS: {name}");
+	}
+
+	private static bool Throws<T>(Action action) where T : Exception
+	{
+		try { action(); } catch (T) { return true; }
+		return false;
+	}
+
+	private static MaterialRad Avstick(double? huvud, double? stick) => new() { Typ = MaterialTyp.Avstick, Benamning = "Avstick", Dimension1 = huvud, Dimension2 = stick, Mangd = 1 };
+	private static MaterialRad Kanal(double dimension, double mangd, string enhet = "m") => new() { Typ = MaterialTyp.RakKanal, Benamning = "Spirorör", Dimension1 = dimension, Mangd = mangd, Enhet = enhet };
+	private static StyckningsListaResultat Lista(params MaterialRad[] rader) => new() { MaterialRader = [.. rader] };
+
+	private static void CheckRegler()
+	{
+		var motor = new StyckningsRegelMotor();
+		var regler = new StyckningsRegler();
+		Check(regler.SadelavstickOverDimensionMm == 315 && regler.SpillPaslagProcent == 10 && regler.StandardRorlangdMm == 3000 && regler.BeraknaSkarvdetaljer, "Default rules are 315 mm, 10 % and 3000 mm");
+
+		var avstick = motor.TillampaRegler(Lista(Avstick(400, 315), Avstick(500, 316), Avstick(500, 400), Avstick(160, null)), regler);
+		Check(avstick.MaterialRader[0].Benamning == "T-rör", "Branch of exactly 315 mm is a T-rör");
+		Check(avstick.MaterialRader[1].Benamning == "Sadelavstick" && avstick.MaterialRader[2].Benamning == "Sadelavstick", "Branches above 315 mm are Sadelavstick");
+		Check(avstick.MaterialRader[3].Benamning == "T-rör", "Branch without second dimension falls back to the first");
+		Check(avstick.MaterialRader.All(r => r.TillampadRegel.Length > 0) && avstick.ReglerTillampade, "Applied rule is recorded on each branch");
+
+		var andrad = motor.TillampaRegler(Lista(Avstick(400, 315)), new StyckningsRegler { SadelavstickOverDimensionMm = 250 });
+		Check(andrad.MaterialRader[0].Benamning == "Sadelavstick", "Changed threshold reclassifies the branch");
+
+		var ra = Lista(Kanal(200, 7), Kanal(200, 3), Kanal(200, 3.001), Kanal(315, 6500, "mm"));
+		var kanaler = motor.TillampaRegler(ra, regler);
+		Check(kanaler.MaterialRader[0].Mangd == 7.7 && kanaler.MaterialRader[0].Enhet == "m", "10 % waste is added to 7 m");
+		Check(kanaler.MaterialRader[3].Mangd == 7.15 && kanaler.MaterialRader[3].Enhet == "m", "Lengths in mm are converted to m before waste");
+		var skarv200 = kanaler.MaterialRader.Single(r => r.Typ == MaterialTyp.Skarvdetalj && r.Dimension1 == 200);
+		var skarv315 = kanaler.MaterialRader.Single(r => r.Typ == MaterialTyp.Skarvdetalj && r.Dimension1 == 315);
+		Check(skarv200.Mangd == 3 && skarv200.Benamning == "Muff" && skarv200.Kalla == StyckningsRegelMotor.RegelmotorKalla, "Splices: 7 m gives 2, 3 m gives 0 and 3.001 m gives 1");
+		Check(skarv315.Mangd == 2, "6.5 m gives 2 splices");
+		Check(ra.MaterialRader[0].Mangd == 7 && !ra.ReglerTillampade && ra.MaterialRader.Count == 4, "Raw read-out is not mutated");
+		Check(Throws<InvalidOperationException>(() => motor.TillampaRegler(kanaler, regler)), "Rules cannot be applied twice to the same list");
+		Check(motor.Validera(kanaler, regler).Count == 0 && motor.Validera(avstick, regler).Count == 0, "Engine output passes validation");
+
+		var utanSkarv = motor.TillampaRegler(Lista(Kanal(200, 10)), new StyckningsRegler { BeraknaSkarvdetaljer = false, SpillPaslagProcent = 0 });
+		Check(utanSkarv.MaterialRader.Count == 1 && utanSkarv.MaterialRader[0].Mangd == 10, "Splices and waste can be turned off");
+
+		var osaker = Kanal(250, 4);
+		osaker.Sakerhet = 0.4;
+		var osakra = motor.TillampaRegler(Lista(Kanal(160, 0), Kanal(160, 2, "st"), Avstick(null, null), osaker), regler);
+		Check(osakra.OsakraAvlasningar.Count == 4, "Missing length, wrong unit, missing dimension and low confidence are flagged");
+		Check(osakra.MaterialRader[0].Mangd == 0 && osakra.MaterialRader[2].Benamning == "Avstick", "Unreadable rows are left unchanged");
+
+		var fel = motor.TillampaRegler(Lista(Avstick(400, 400)), regler);
+		fel.MaterialRader[0].Benamning = "T-rör";
+		Check(motor.Validera(fel, regler).Count == 1, "Validation reports a wrongly named branch");
+		Check(motor.Validera(Lista(Kanal(200, 5)), regler).Count == 2, "Validation reports a list without applied rules");
+
+		Check(Throws<ArgumentException>(() => new StyckningsRegler { StandardRorlangdMm = 0 }.Kontrollera()), "Zero pipe length is rejected");
+		Check(Throws<ArgumentException>(() => new StyckningsRegler { SpillPaslagProcent = -1 }.Kontrollera()), "Negative waste is rejected");
+		Check(Throws<ArgumentException>(() => new StyckningsRegler { SadelavstickOverDimensionMm = double.NaN }.Kontrollera()), "Non-finite threshold is rejected");
+	}
+
+	private static void CheckDelbilder()
+	{
+		Check(RitningsPdfParser.BeraknaDelbildsRutor(2500, 1800, 2500, 0.15).Count == 1, "Image within the limit is not tiled");
+		foreach (var (bredd, hojd) in new[] { (8268, 5846), (2600, 2600), (11693, 2000), (2501, 9000) })
+		{
+			var rutor = RitningsPdfParser.BeraknaDelbildsRutor(bredd, hojd, 2500, 0.15);
+			var inom = rutor.All(r => r.X >= 0 && r.Y >= 0 && r.X + r.Bredd <= bredd && r.Y + r.Hojd <= hojd && r.Bredd <= 2500 && r.Hojd <= 2500);
+			var x = rutor.Where(r => r.Rad == 1).OrderBy(r => r.X).ToList();
+			var y = rutor.Where(r => r.Kolumn == 1).OrderBy(r => r.Y).ToList();
+			var tackerX = x[0].X == 0 && x[^1].X + x[^1].Bredd == bredd && x.Zip(x.Skip(1)).All(p => p.Second.X < p.First.X + p.First.Bredd);
+			var tackerY = y[0].Y == 0 && y[^1].Y + y[^1].Hojd == hojd && y.Zip(y.Skip(1)).All(p => p.Second.Y < p.First.Y + p.First.Hojd);
+			Check(rutor.Count > 1 && inom && tackerX && tackerY, $"{bredd}x{hojd} is covered by {rutor.Count} overlapping tiles of at most 2500 px");
+		}
+	}
+
+	private static byte[] SkapaPdf(params string[] rader)
+	{
+		var builder = new PdfDocumentBuilder();
+		var sida = builder.AddPage(PageSize.A4);
+		var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+		for (var i = 0; i < rader.Length; i++)
+			sida.AddText(rader[i], 10, new PdfPoint(50, 750 - i * 20), font);
+		return builder.Build();
+	}
+
+	private static async Task CheckParser(string vektorPdf, string skannadPdf)
+	{
+		var options = Options.Create(new EntreprenadAiOptions());
+		var parser = new RitningsPdfParser(() => throw new NotSupportedException("vision"), options);
+		var avlasning = await parser.LasSidaAsync(vektorPdf, 1);
+		Check(avlasning.Metod == Avlasningsmetod.Vektor && avlasning.VisionResultat == null, "Page with CAD text is read as vector without calling the vision model");
+		var d315 = avlasning.SidData!.TextElement.Single(e => e.Text == "D315");
+		Check(d315.X > 50 && Math.Abs(d315.Y - 710) < 5 && d315.Bredd > 0, "Words carry X/Y coordinates");
+		Check(avlasning.SidData.SidBredd > 590 && avlasning.SidData.SidHojd > 840, "Page size is reported");
+		Check(Throws<ArgumentOutOfRangeException>(() => parser.LasVektortext(vektorPdf, 2)), "Page number outside the document is rejected");
+		Check(Throws<FileNotFoundException>(() => parser.LasVektortext(vektorPdf + ".saknas", 1)), "Missing file is reported");
+
+		Check(parser.LasVektortext(skannadPdf, 1).TextElement.Count == 0, "Page without text layer has no words");
+		var fallback = false;
+		try { await parser.LasSidaAsync(skannadPdf, 1); }
+		catch (NotSupportedException ex) when (ex.Message == "vision") { fallback = true; }
+		Check(fallback, "Page without text layer is rendered and sent to the vision model");
+
+		var vision = new RitningsPdfParser(() => new SkriptadKlient(), options);
+		var bild = await vision.LasSidaAsync(skannadPdf, 1, "Räkna allt");
+		Check(bild.Metod == Avlasningsmetod.VisionFallback && bild.VisionResultat!.Avlasningsmetod == Avlasningsmetod.VisionFallback, "Vision fallback returns a structured list");
+		Check(bild.VisionResultat.MaterialRader.Single().Kalla == "Vision" && !bild.VisionResultat.ReglerTillampade, "Vision rows are raw and tagged with their source");
+		Check(SkriptadKlient.SenasteBilder == 3 && bild.VisionResultat.OsakraAvlasningar.Count == 1, "A page above 2500 px is sent as an overview plus two tiles and flagged for overlap control");
+
+		var stor = new RitningsSidData { Sidnummer = 1 };
+		for (var i = 0; i < 4000; i++)
+			stor.TextElement.Add(new RitningsTextElement(i % 40 == 0 ? "TD1" : i % 2 == 0 ? "Ø160" : "Tilluft", i, i, 10, 5));
+		var sammandrag = RitningsTextSammandrag.Fran(stor, 1500);
+		Check(sammandrag.AntalOrd == 4000 && sammandrag.AntalUnikaTexter == 3 && !sammandrag.Avkortad && sammandrag.Texter.Count == 3, "4000 words with few unique texts are summarised completely");
+		Check(sammandrag.Texter[0] == new RitningsTextAntal("Ø160", 1900) && sammandrag.Texter[1].Text == "TD1" && sammandrag.Texter[2] == new RitningsTextAntal("Tilluft", 2000), "Texts with digits come first, with their counts");
+		var avkortat = RitningsTextSammandrag.Fran(stor, 2);
+		Check(avkortat.Avkortad && avkortat.Texter.Select(t => t.Text).SequenceEqual(new[] { "Ø160", "TD1" }) && avkortat.SomText(100) == "Ø160 ×1900; TD1 ×100", "When the limit is reached, texts with digits are kept");
+
+		var tvingad = await vision.LasSidaAsync(vektorPdf, 1, null, tvingaBildanalys: true);
+		Check(tvingad.Metod == Avlasningsmetod.VisionFallback && tvingad.VisionResultat != null && tvingad.SidData!.TextElement.Count > 0, "A page with text can be analysed as an image on request");
+		Check(SkriptadKlient.SenasteText.Contains("Sökbar text på ritningen") && SkriptadKlient.SenasteText.Contains("D315"), "The text layer is sent along as support for the image analysis");
+	}
+
+	private static void CheckDi()
+	{
+		using var provider = new ServiceCollection().AddEntreprenadAiModule(o => o.RegelModell = "regel").BuildServiceProvider();
+		Check(provider.GetRequiredService<EntreprenadAgentOrchestrator>() != null && provider.GetRequiredService<RitningsPdfParser>() != null, "Module resolves without an API key");
+		Check(Throws<InvalidOperationException>(() => provider.GetRequiredKeyedService<IChatClient>(EntreprenadAiNycklar.Regel)), "Missing API key is reported when a model is requested");
+		using var medNyckel = new ServiceCollection().AddEntreprenadAiModule(o => o.ApiNyckel = "test").BuildServiceProvider();
+		Check(medNyckel.GetRequiredKeyedService<IChatClient>(EntreprenadAiNycklar.Regel) != medNyckel.GetRequiredKeyedService<IChatClient>(EntreprenadAiNycklar.Vision), "Rule and vision models get separate clients");
+	}
+
+	private static async Task CheckAgenter(string vektorPdf)
+	{
+		var services = new ServiceCollection();
+		services.AddKeyedSingleton<IChatClient>(EntreprenadAiNycklar.Regel, new SkriptadKlient());
+		using var provider = services.AddEntreprenadAiModule(_ => { }).BuildServiceProvider();
+		var svar = await provider.GetRequiredService<EntreprenadAgentOrchestrator>().KorProjektchefAsync(new StyckningsUppdrag
+		{
+			PdfSokvag = vektorPdf,
+			Instruktioner = "Alla stick över 250 ska utföras med sadelavstick."
+		});
+		Check(svar.Sammanfattning == "Klart.", "ProjektchefAgent returns the text summary");
+		Check(string.Join(",", SkriptadKlient.Anrop) == "delegera_till_ritningsagent,satt_regler,las_ritning,registrera_material,tillampa_regler,validera_regler", "Supervisor delegates to RitningsAgent, which uses its C# tools in order");
+		Check(svar.Resultat.ReglerTillampade && svar.Resultat.Avlasningsmetod == Avlasningsmetod.Vektor && svar.Resultat.Ritningsnummer == "V-57.1-101", "Structured result comes from the tool calls");
+		Check(svar.TillampadeRegler.SadelavstickOverDimensionMm == 250, "Rule change from the instructions is applied");
+		Check(svar.Resultat.MaterialRader.Count(r => r.Benamning == "Sadelavstick") == 1 && svar.Resultat.MaterialRader.Count(r => r.Benamning == "T-rör") == 1, "Branches follow the changed threshold");
+		Check(svar.Resultat.MaterialRader.Single(r => r.Typ == MaterialTyp.RakKanal).Mangd == 7.7 && svar.Resultat.MaterialRader.Single(r => r.Typ == MaterialTyp.Skarvdetalj).Mangd == 2, "Waste and splices are computed by the engine");
+		Check(svar.Regelavvikelser.Count == 0, "Deterministic validation finds no deviations");
+		Check(svar.Avlasningsinfo.StartsWith("Textlager: ") && svar.Avlasningsinfo.Contains("unika texter"), "The answer reports what the text layer contained");
+	}
+
+	private static async Task CheckCopilot(string vektorPdf)
+	{
+		var tolkat = GitHubCopilotAgentLeverantor.TolkaJson("Här är listan:\n```json\n{\"ritningsnummer\":\"V-1\",\"materialRader\":[{\"typ\":\"Avstick\",\"dimension2\":400,\"mangd\":1}]}\n```");
+		Check(tolkat.Ritningsnummer == "V-1" && tolkat.MaterialRader.Single().Typ == MaterialTyp.Avstick && tolkat.MaterialRader.Single().Dimension2 == 400, "Copilot text answer with a JSON block is parsed");
+		Check(Throws<InvalidOperationException>(() => GitHubCopilotAgentLeverantor.TolkaJson("Jag kan inte läsa ritningen.")) && Throws<InvalidOperationException>(() => GitHubCopilotAgentLeverantor.TolkaJson("{trasig")), "Copilot answer without valid JSON is rejected");
+
+		await using var provider = new ServiceCollection().AddEntreprenadAiModule(o => o.Leverantor = AiLeverantor.GitHubCopilot).BuildServiceProvider();
+		var leverantor = provider.GetRequiredService<IAgentLeverantor>() as GitHubCopilotAgentLeverantor;
+		Check(leverantor != null, "GitHub Copilot provider is selected from the options");
+		var status = await leverantor!.HamtaInloggningsstatusAsync();
+		Console.WriteLine($"INFO: Copilot signed in: {status.Inloggad}, user: {status.Anvandare ?? "-"}, models: {status.Modeller.Count}, message: {status.Meddelande ?? "-"}");
+		Check(true, "Bundled Copilot runtime starts and reports sign-in status");
+		if (status.Inloggad)
+		{
+			Console.WriteLine("INFO: Signed in, skipping the not-signed-in check. No Copilot requests are made by these checks.");
+			return;
+		}
+		var nekad = false;
+		try { await provider.GetRequiredService<EntreprenadAgentOrchestrator>().KorProjektchefAsync(new StyckningsUppdrag { PdfSokvag = vektorPdf }); }
+		catch (InvalidOperationException ex) when (ex.Message.StartsWith("Inte inloggad på GitHub Copilot")) { nekad = true; }
+		Check(nekad, "Run without Copilot sign-in stops with a clear message");
+
+		await using var medOgiltigToken = new ServiceCollection().AddEntreprenadAiModule(o => { o.Leverantor = AiLeverantor.GitHubCopilot; o.GitHubToken = "github_pat_ogiltig_token_for_regressionstest"; }).BuildServiceProvider();
+		var ogiltig = await ((GitHubCopilotAgentLeverantor)medOgiltigToken.GetRequiredService<IAgentLeverantor>()).HamtaInloggningsstatusAsync();
+		Console.WriteLine($"INFO: Invalid token: signed in: {ogiltig.Inloggad}, message: {ogiltig.Meddelande ?? "-"}");
+		Check(!ogiltig.Inloggad && ogiltig.Modeller.Count == 0, "A token that Copilot rejects is reported as not signed in");
+	}
+
+	/// <summary>Chattklient utan nätverk som spelar upp ett fast förlopp av verktygsanrop.</summary>
+	private sealed class SkriptadKlient : IChatClient
+	{
+		public static List<string> Anrop { get; } = [];
+		public static int SenasteBilder { get; private set; }
+		public static string SenasteText { get; private set; } = string.Empty;
+
+		public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+		{
+			var lista = messages.ToList();
+			var bilder = lista.SelectMany(m => m.Contents).OfType<DataContent>().Count();
+			if (bilder > 0)
+			{
+				SenasteBilder = bilder;
+				SenasteText = string.Join("\n", lista.SelectMany(m => m.Contents).OfType<TextContent>().Select(t => t.Text));
+				return Svar(new TextContent("""{"Ritningsnummer":"","Skala":"","Avlasningsmetod":"Vektor","MaterialRader":[{"Typ":"Komponent","Benamning":"Don","Dimension1":160,"Dimension2":null,"Mangd":2,"Enhet":"st","TillampadRegel":"x","Kalla":"","Sakerhet":0.9}],"OsakraAvlasningar":[],"ReglerTillampade":true}"""));
+			}
+
+			var steg = lista.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count();
+			var verktyg = options?.Tools?.Select(t => t.Name).ToList() ?? [];
+			if (verktyg.Contains("delegera_till_ritningsagent"))
+			{
+				return steg switch
+				{
+					0 => Anropa("delegera_till_ritningsagent", """{"instruktioner":"Alla stick över 250 ska utföras med sadelavstick."}"""),
+					1 => Anropa("validera_regler", "{}"),
+					_ => Svar(new TextContent("Klart."))
+				};
+			}
+
+			return steg switch
+			{
+				0 => Anropa("satt_regler", """{"sadelavstickOverDimensionMm":250}"""),
+				1 => Anropa("las_ritning", "{}"),
+				2 => Anropa("registrera_material", """{"ritningsnummer":"V-57.1-101","skala":"1:50","rader":[{"Typ":"RakKanal","Benamning":"Spirokanal","Dimension1":200,"Mangd":7000,"Enhet":"mm","Sakerhet":0.9},{"Typ":"Avstick","Benamning":"Avstick","Dimension1":400,"Dimension2":315,"Mangd":1,"Enhet":"st","Sakerhet":0.9},{"Typ":"Avstick","Benamning":"Avstick","Dimension1":400,"Dimension2":160,"Mangd":1,"Enhet":"st","Sakerhet":0.9}]}"""),
+				3 => Anropa("tillampa_regler", "{}"),
+				_ => Svar(new TextContent("Listan är framtagen."))
+			};
+		}
+
+		private static Task<ChatResponse> Anropa(string namn, string json)
+		{
+			Anrop.Add(namn);
+			var argument = JsonSerializer.Deserialize<Dictionary<string, object?>>(json)!;
+			return Svar(new FunctionCallContent($"anrop-{Anrop.Count}", namn, argument));
+		}
+
+		private static Task<ChatResponse> Svar(AIContent innehall) =>
+			Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, [innehall])));
+
+		public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+			throw new NotSupportedException();
+
+		public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+		public void Dispose() { }
+	}
+}

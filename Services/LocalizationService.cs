@@ -11,6 +11,20 @@ public class AppSettings
     public string Theme { get; set; } = "Light";
     public List<string> HiddenLubeTabs { get; set; } = [];
     public List<string> HiddenLubeSpecificationColumns { get; set; } = [];
+    public DrawingAiSettings DrawingAi { get; set; } = new();
+}
+
+public class DrawingAiSettings
+{
+    public bool UseWindowsLogin { get; set; } = true;
+    public string Endpoint { get; set; } = string.Empty;
+    public string ProtectedApiKey { get; set; } = string.Empty;
+    public string RuleModel { get; set; } = "gpt-4o-mini";
+    public string VisionModel { get; set; } = "gpt-4o";
+    public bool UseGitHubCopilot { get; set; }
+    public string ProtectedGitHubToken { get; set; } = string.Empty;
+    public string CopilotRuleModel { get; set; } = string.Empty;
+    public string CopilotVisionModel { get; set; } = string.Empty;
 }
 
 public interface ILocalizationService

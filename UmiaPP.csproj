@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -7,7 +7,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Resources\icon.ico</ApplicationIcon>
+    <!-- Modulen ligger i en undermapp och är ett eget projekt. Utan undantaget kompileras dess filer in här också. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Entreprenad.AI.RitningsStyckning\**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="Entreprenad.AI.RitningsStyckning\Entreprenad.AI.RitningsStyckning.csproj" />
+  </ItemGroup>
 
   <ItemGroup>
     <Content Include=".validation\ActualCostChecks.cs.txt" />

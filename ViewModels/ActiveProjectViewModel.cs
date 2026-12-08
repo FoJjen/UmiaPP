@@ -26,6 +26,7 @@ public partial class ActiveProjectViewModel : ObservableObject
     public PurchaseTabViewModel PurchaseTab { get; }
     public AtaTabViewModel AtaTab { get; }
     public InspectionTabViewModel InspectionTab { get; }
+    public DrawingAiTabViewModel DrawingAiTab { get; }
 
     public ActiveProjectViewModel(
         Project project,
@@ -49,6 +50,7 @@ public partial class ActiveProjectViewModel : ObservableObject
         PurchaseTab = new PurchaseTabViewModel(project, dataService, bluebeamParser, exportService, dialogService);
         AtaTab = new AtaTabViewModel(project, dataService, dialogService, exportService);
         InspectionTab = new InspectionTabViewModel(project, dataService, exportService, dialogService);
+        DrawingAiTab = new DrawingAiTabViewModel(dialogService, new LocalizationService());
         AtaTab.SummaryChanged += (_, _) => LubeTab.RefreshAtaSummary();
         OverviewTab.SetOutcomeProvider(() => LubeTab.Outcome);
         OverviewTab.SetCardMetricsProvider(() => (

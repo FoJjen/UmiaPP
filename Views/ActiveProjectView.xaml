@@ -18,6 +18,7 @@
             <TabItem Header="{DynamicResource TabPurchase}"><views:PurchaseTabView DataContext="{Binding PurchaseTab}"/></TabItem>
             <TabItem Header="{DynamicResource TabAta}"><views:AtaTabView DataContext="{Binding AtaTab}"/></TabItem>
             <TabItem Header="{DynamicResource TabInspection}"><views:InspectionTabView DataContext="{Binding InspectionTab}"/></TabItem>
+            <TabItem Header="{DynamicResource TabDrawingAi}"><views:DrawingAiTabView DataContext="{Binding DrawingAiTab}"/></TabItem>
         </TabControl>
     </Grid>
 </UserControl>
